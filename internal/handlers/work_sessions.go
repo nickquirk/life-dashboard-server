@@ -50,7 +50,7 @@ func (h *Handler) createWorkSession(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.Service.CreateWorkSession(req)
 	if err != nil {
-		h.respondWithServiceError(w, err, "Project or group not found", "Failed to create Work session", "userID", userID, "projectID", projectID)
+		h.respondWithServiceError(w, err, "Project, group or action not found", "Failed to create Work session", "userID", userID, "projectID", projectID)
 		return
 	}
 	h.respondWithJSON(w, http.StatusOK, resp, "userID", userID, "projectID", projectID)
