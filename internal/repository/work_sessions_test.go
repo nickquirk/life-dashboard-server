@@ -289,3 +289,128 @@ func TestProjectRepo_DeleteProject_WithDoneHereLinks(t *testing.T) {
 	assert.Equal(t, int64(0), workSessionCount(t, db))
 	assert.Equal(t, int64(0), actionCount(t, db))
 }
+
+func TestProjectRepo_CreateWorkSession_ForAction(t *testing.T) {
+	repo, db := newProjectRepo(t)
+	p := seedProject(t, db, domain.Project{})
+	other := seedProject(t, db, domain.Project{Title: "Other"})
+	g := seedGroup(t, db, domain.ActionGroup{ProjectID: p.ID})
+	ready := seedAction(t, db, domain.Action{ProjectID: p.ID, GroupID: &g.ID, Stage: domain.StageReady, Title: "Dig"})
+
+	ws, err := repo.CreateWorkSession(domain.WorkSession{UserID: testUserID, ProjectID: p.ID, ActionID: &ready.ID, Date: wsDay, DurationMins: 60})
+	require.NoError(t, err)
+	assert.Equal(t, ready.ID, *ws.ActionID)
+	assert.Nil(t, ws.GroupID)
+
+	got, err := repo.GetWorkSessionByID(testUserID, ws.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.Action)
+	assert.Equal(t, "Dig", got.Action.Title)
+	inRange, err := repo.GetWorkSessionsInRange(testUserID, wsDay, wsDay)
+	require.NoError(t, err)
+	require.Len(t, inRange, 1)
+	require.NotNil(t, inRange[0].Action)
+
+	refine := seedAction(t, db, domain.Action{ProjectID: p.ID, Stage: domain.StageRefine})
+	_, err = repo.CreateWorkSession(domain.WorkSession{UserID: testUserID, ProjectID: p.ID, ActionID: &refine.ID, Date: wsDay, DurationMins: 60})
+	assert.True(t, errors.Is(err, domain.ErrInvalidInput))
+
+	foreign := seedAction(t, db, domain.Action{ProjectID: other.ID, Stage: domain.StageReady})
+	theirs := seedAction(t, db, domain.Action{UserID: otherProjectUserID, ProjectID: p.ID, Stage: domain.StageReady})
+	for _, bad := range []uint{foreign.ID, theirs.ID, 999} {
+		_, err := repo.CreateWorkSession(domain.WorkSession{UserID: testUserID, ProjectID: p.ID, ActionID: &bad, Date: wsDay, DurationMins: 60})
+		assert.True(t, errors.Is(err, gorm.ErrRecordNotFound), "action %d", bad)
+	}
+	assert.Equal(t, int64(1), workSessionCount(t, db))
+}
+
+// scopeOf reads back a Work session's (groupID, actionID).
+func scopeOf(t *testing.T, repo *GormProjectRepository, id uint) (*uint, *uint) {
+	t.Helper()
+	got, err := repo.GetWorkSessionByID(testUserID, id)
+	require.NoError(t, err)
+	return got.GroupID, got.ActionID
+}
+
+func TestProjectRepo_ActionSessionsFallBack(t *testing.T) {
+	children := []domain.Action{{Title: "a", Stage: domain.StageBraindump}}
+	del := func(r *GormProjectRepository, id uint) (*uint, error) { return nil, r.DeleteAction(testUserID, id) }
+
+	for _, tc := range []struct {
+		name    string
+		grouped bool
+		run     func(repo *GormProjectRepository, actionID uint) (*uint, error) // returns a new group, if it made one
+	}{
+		{"delete ungrouped", false, del},
+		{"delete grouped", true, del},
+		{"break down ungrouped", false, func(r *GormProjectRepository, id uint) (*uint, error) {
+			_, err := r.ReplaceWithActions(testUserID, id, children)
+			return nil, err
+		}},
+		{"break down grouped", true, func(r *GormProjectRepository, id uint) (*uint, error) {
+			_, err := r.ReplaceWithActions(testUserID, id, children)
+			return nil, err
+		}},
+		{"create group", false, func(r *GormProjectRepository, id uint) (*uint, error) {
+			g, _, err := r.CreateGroupFromAction(testUserID, id, domain.ActionGroup{Title: "New", Color: "red"}, children)
+			return &g.ID, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, db := newProjectRepo(t)
+			p := seedProject(t, db, domain.Project{})
+			g := seedGroup(t, db, domain.ActionGroup{ProjectID: p.ID})
+			a := domain.Action{ProjectID: p.ID, Stage: domain.StageReady}
+			if tc.grouped {
+				a.GroupID = &g.ID
+			}
+			a = seedAction(t, db, a)
+			sibling := seedAction(t, db, domain.Action{ProjectID: p.ID, Stage: domain.StageReady})
+			mine := seedWorkSession(t, db, domain.WorkSession{ProjectID: p.ID, ActionID: &a.ID})
+			theirs := seedWorkSession(t, db, domain.WorkSession{ProjectID: p.ID, ActionID: &sibling.ID})
+
+			want, err := tc.run(repo, a.ID)
+			require.NoError(t, err)
+			if tc.grouped {
+				want = &g.ID
+			}
+
+			gotGroup, gotAction := scopeOf(t, repo, mine.ID)
+			assert.Nil(t, gotAction)
+			assert.Equal(t, want, gotGroup)
+			gotGroup, gotAction = scopeOf(t, repo, theirs.ID)
+			assert.Nil(t, gotGroup)
+			assert.Equal(t, sibling.ID, *gotAction)
+		})
+	}
+}
+
+func TestProjectRepo_ActionSessions_SurviveUngroupAndMoves(t *testing.T) {
+	repo, db := newProjectRepo(t)
+	p := seedProject(t, db, domain.Project{})
+	g := seedGroup(t, db, domain.ActionGroup{ProjectID: p.ID})
+	a := seedAction(t, db, domain.Action{ProjectID: p.ID, GroupID: &g.ID, Stage: domain.StageReady})
+	ws := seedWorkSession(t, db, domain.WorkSession{ProjectID: p.ID, ActionID: &a.ID})
+
+	require.NoError(t, repo.Ungroup(testUserID, g.ID))
+	g2 := seedGroup(t, db, domain.ActionGroup{ProjectID: p.ID})
+	_, err := repo.SetActionGroup(testUserID, a.ID, &g2.ID)
+	require.NoError(t, err)
+
+	gotGroup, gotAction := scopeOf(t, repo, ws.ID)
+	assert.Nil(t, gotGroup)
+	assert.Equal(t, a.ID, *gotAction)
+}
+
+func TestProjectRepo_CompleteActionInWorkSession_ActionScope(t *testing.T) {
+	repo, db := newProjectRepo(t)
+	p := seedProject(t, db, domain.Project{})
+	a := seedAction(t, db, domain.Action{ProjectID: p.ID, Stage: domain.StageReady})
+	b := seedAction(t, db, domain.Action{ProjectID: p.ID, Stage: domain.StageReady})
+	ws := seedWorkSession(t, db, domain.WorkSession{ProjectID: p.ID, ActionID: &a.ID})
+
+	_, err := repo.CompleteActionInWorkSession(testUserID, b.ID, ws.ID)
+	assert.True(t, errors.Is(err, domain.ErrInvalidInput))
+	_, err = repo.CompleteActionInWorkSession(testUserID, a.ID, ws.ID)
+	require.NoError(t, err)
+}
