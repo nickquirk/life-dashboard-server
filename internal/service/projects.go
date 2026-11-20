@@ -605,7 +605,8 @@ func (s *service) CreateWorkSession(req domain.CreateWorkSessionRequest) (domain
 	created, err := s.projectRepo.CreateWorkSession(domain.WorkSession{
 		UserID:       req.UserID,
 		ProjectID:    req.ProjectID,
-		GroupID:      req.GroupID, // the repository checks it's in this project
+		GroupID:      req.GroupID,  // the repository checks it's in this project
+		ActionID:     req.ActionID, // and this one, and that it's Ready
 		Date:         req.Date.UTC(),
 		DurationMins: req.DurationMins,
 	})
@@ -685,6 +686,9 @@ func withScope(ws domain.WorkSession) domain.WorkSessionWithScope {
 	}
 	if ws.Group != nil {
 		out.Group = &domain.GroupRef{ID: ws.Group.ID, Title: ws.Group.Title}
+	}
+	if ws.Action != nil {
+		out.Action = &domain.ActionRef{ID: ws.Action.ID, Title: ws.Action.Title}
 	}
 	out.DoneActions = make([]domain.ActionRef, 0, len(ws.DoneActions))
 	for _, a := range ws.DoneActions {
