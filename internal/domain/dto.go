@@ -721,7 +721,8 @@ type ActionRef struct {
 type WorkSessionWithScope struct {
 	WorkSession
 	Project ProjectRef `json:"project"`
-	Group   *GroupRef  `json:"group"` // null for a project Work session
+	Group   *GroupRef  `json:"group"`  // null for a project or action Work session
+	Action  *ActionRef `json:"action"` // null unless scoped to one action
 	// Actions ticked off inside it, in the order they were done. Never null
 	DoneActions []ActionRef `json:"doneActions"`
 }
@@ -730,6 +731,7 @@ type CreateWorkSessionRequest struct {
 	UserID       uint       `json:"-"`
 	ProjectID    uint       `json:"-"`
 	GroupID      *uint      `json:"groupId"`
+	ActionID     *uint      `json:"actionId"`
 	Date         *time.Time `json:"date"`
 	DurationMins int        `json:"durationMins"`
 }

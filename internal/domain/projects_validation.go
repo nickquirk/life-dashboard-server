@@ -192,6 +192,12 @@ func (r *CreateWorkSessionRequest) Validate() error {
 	if err := validateDuration(r.DurationMins); err != nil {
 		return err
 	}
+	if r.ActionID != nil && *r.ActionID == 0 {
+		return fmt.Errorf("%w: actionId must be a positive ID or null", ErrInvalidInput)
+	}
+	if r.ActionID != nil && r.GroupID != nil {
+		return fmt.Errorf("%w: a Work session is for a group or an action, not both", ErrInvalidInput)
+	}
 	return validateGroupID(r.GroupID)
 }
 
