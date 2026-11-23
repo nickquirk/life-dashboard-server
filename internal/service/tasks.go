@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/nickquirk/life-dashboard-server/internal/domain"
 	"google.golang.org/api/tasks/v1"
 	"gorm.io/gorm/clause"
@@ -277,39 +279,7 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 		}
 	}
 
-	tx := s.taskRepo.BeginTx()
-	if tx.Error != nil {
-		return domain.SyncTasksResponse{}, tx.Error
-	}
-
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	// Create a specialized repo that uses this transaction
-	txRepo := s.taskRepo.WithTx(tx)
-
-	if err := txRepo.UpsertTasks(sortedTasks); err != nil {
-		tx.Rollback()
-		return domain.SyncTasksResponse{}, err
-	}
-
-	// Mark local tasks as 'completed' if they are missing from Google's active list
-	if err := txRepo.MarkTasksCompletedExcluding(taskListID, activeIDs); err != nil {
-		slog.Error("failed to mark tasks completed", "error", err, "taskListID", taskListID)
-		tx.Rollback()
-		return domain.SyncTasksResponse{}, err
-	}
-
-	// Update Sync Time
-	if err := txRepo.UpdateListLastSync(taskListID, time.Now()); err != nil {
-		tx.Rollback()
-		return domain.SyncTasksResponse{}, err
-	}
-
-	if err := tx.Commit().Error; err != nil {
+	if err := s.saveSyncedTasks(ctx, taskListID, sortedTasks, activeIDs); err != nil {
 		return domain.SyncTasksResponse{}, err
 	}
 
@@ -320,6 +290,59 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 	}
 
 	return domain.SyncTasksResponse{Tasks: freshTasks}, nil
+}
+
+const maxSyncAttempts = 3
+
+// saveSyncedTasks saves a list's sync, retrying when it deadlocks with another
+// list's: the client syncs every list at once. Each attempt is all or nothing.
+func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks []domain.Task, activeIDs []string) error {
+	for attempt := 1; ; attempt++ {
+		err := s.trySaveSyncedTasks(taskListID, tasks, activeIDs)
+		if !isDeadlock(err) || attempt == maxSyncAttempts {
+			return err
+		}
+		slog.Warn("task sync deadlocked, retrying", "taskListID", taskListID, "attempt", attempt)
+		// A random wait, so syncs that collided don't collide again
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt)*20*time.Millisecond + rand.N(50*time.Millisecond)):
+		}
+	}
+}
+
+func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, activeIDs []string) error {
+	tx := s.taskRepo.BeginTx()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	defer tx.Rollback() // does nothing once committed
+
+	// Create a specialized repo that uses this transaction
+	txRepo := s.taskRepo.WithTx(tx)
+
+	if err := txRepo.UpsertTasks(tasks); err != nil {
+		return err
+	}
+
+	// Mark local tasks as 'completed' if they are missing from Google's active list
+	if err := txRepo.MarkTasksCompletedExcluding(taskListID, activeIDs); err != nil {
+		slog.Error("failed to mark tasks completed", "error", err, "taskListID", taskListID)
+		return err
+	}
+
+	// Update Sync Time
+	if err := txRepo.UpdateListLastSync(taskListID, time.Now()); err != nil {
+		return err
+	}
+
+	return tx.Commit().Error
+}
+
+func isDeadlock(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1213
 }
 
 func (s *service) UpdateTask(ctx context.Context, req domain.UpdateTaskRequest) (domain.UpdateTaskResponse, error) {
