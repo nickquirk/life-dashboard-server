@@ -259,6 +259,9 @@ func (r *GormProjectRepository) ReplaceWithActions(userID, actionID uint, childr
 		if err != nil {
 			return err
 		}
+		if err := fallBackActionSessions(tx, userID, actionID, original.GroupID); err != nil {
+			return err
+		}
 		created, err = replaceAction(tx, original, children, original.GroupID)
 		return err
 	})
@@ -268,9 +271,11 @@ func (r *GormProjectRepository) ReplaceWithActions(userID, actionID uint, childr
 	return created, nil
 }
 
+// firstAction locks the action row (FOR UPDATE), so a Work session being
+// booked for it either commits first (and is then rewritten) or waits.
 func firstAction(tx *gorm.DB, userID, actionID uint) (domain.Action, error) {
 	var a domain.Action
-	if err := tx.Where("id = ? AND user_id = ?", actionID, userID).First(&a).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", actionID, userID).First(&a).Error; err != nil {
 		return domain.Action{}, gorm.ErrRecordNotFound
 	}
 	return a, nil
@@ -305,12 +310,27 @@ func replaceAction(tx *gorm.DB, original domain.Action, children []domain.Action
 	return created, nil
 }
 
+// DeleteAction deletes an action. Its Work sessions fall back to its group,
+// or its project.
 func (r *GormProjectRepository) DeleteAction(userID, actionID uint) error {
-	action, err := firstAction(r.Db, userID, actionID)
-	if err != nil {
-		return err
-	}
-	return r.Db.Unscoped().Delete(&action).Error
+	return r.Db.Transaction(func(tx *gorm.DB) error {
+		action, err := firstAction(tx, userID, actionID)
+		if err != nil {
+			return err
+		}
+		if err := fallBackActionSessions(tx, userID, actionID, action.GroupID); err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&action).Error
+	})
+}
+
+// fallBackActionSessions rescopes an action's Work sessions to groupID (nil =
+// the project) before the action goes. They're relabelled by it.
+func fallBackActionSessions(tx *gorm.DB, userID, actionID uint, groupID *uint) error {
+	return tx.Model(&domain.WorkSession{}).
+		Where("action_id = ? AND user_id = ?", actionID, userID).
+		Updates(map[string]interface{}{"action_id": nil, "group_id": groupID}).Error
 }
 
 // --- GROUPS ---
@@ -359,6 +379,9 @@ func (r *GormProjectRepository) CreateGroupFromAction(userID, actionID uint, gro
 		group.UserID = userID
 		group.ProjectID = original.ProjectID
 		if err := tx.Create(&group).Error; err != nil {
+			return err
+		}
+		if err := fallBackActionSessions(tx, userID, actionID, &group.ID); err != nil {
 			return err
 		}
 		created, err = replaceAction(tx, original, children, &group.ID)
@@ -494,8 +517,9 @@ func groupInProject(tx *gorm.DB, userID, groupID, projectID uint) (domain.Action
 // --- WORK SESSIONS ---
 
 // CreateWorkSession creates a Work session. The caller has checked the project
-// is the user's. A group must be in that project, else not found; it's locked
-// so a concurrent Ungroup either finishes first or clears this one too.
+// is the user's. A group or action must be in that project, else not found;
+// it's locked so a concurrent Ungroup, delete or break down either finishes
+// first or rewrites this one too. An action must be in Ready.
 func (r *GormProjectRepository) CreateWorkSession(ws domain.WorkSession) (domain.WorkSession, error) {
 	err := r.Db.Transaction(func(tx *gorm.DB) error {
 		if ws.GroupID != nil {
@@ -503,7 +527,16 @@ func (r *GormProjectRepository) CreateWorkSession(ws domain.WorkSession) (domain
 				return err
 			}
 		}
-		return tx.Omit("Project", "Group").Create(&ws).Error
+		if ws.ActionID != nil {
+			action, err := firstAction(tx, ws.UserID, *ws.ActionID)
+			if err != nil || action.ProjectID != ws.ProjectID {
+				return gorm.ErrRecordNotFound
+			}
+			if action.Stage != domain.StageReady {
+				return fmt.Errorf("%w: Only Ready actions can be booked", domain.ErrInvalidInput)
+			}
+		}
+		return tx.Omit("Project", "Group", "Action").Create(&ws).Error
 	})
 	return ws, err
 }
@@ -513,11 +546,11 @@ func doneActionsOrder(db *gorm.DB) *gorm.DB {
 	return db.Order("completed_at ASC").Order("id ASC")
 }
 
-// GetWorkSessionByID returns the Work session with its Project, Group and
+// GetWorkSessionByID returns the Work session with its Project, Group, Action and
 // the actions ticked off in it.
 func (r *GormProjectRepository) GetWorkSessionByID(userID, id uint) (domain.WorkSession, error) {
 	var ws domain.WorkSession
-	if err := r.Db.Preload("Project").Preload("Group").Preload("DoneActions", doneActionsOrder).
+	if err := r.Db.Preload("Project").Preload("Group").Preload("Action").Preload("DoneActions", doneActionsOrder).
 		Where("id = ? AND user_id = ?", id, userID).First(&ws).Error; err != nil {
 		return domain.WorkSession{}, gorm.ErrRecordNotFound
 	}
@@ -528,7 +561,7 @@ func (r *GormProjectRepository) GetWorkSessionByID(userID, id uint) (domain.Work
 // [start, end], including archived projects', so past days don't empty.
 func (r *GormProjectRepository) GetWorkSessionsInRange(userID uint, start, end time.Time) ([]domain.WorkSession, error) {
 	sessions := make([]domain.WorkSession, 0)
-	err := r.Db.Preload("Project").Preload("Group").Preload("DoneActions", doneActionsOrder).
+	err := r.Db.Preload("Project").Preload("Group").Preload("Action").Preload("DoneActions", doneActionsOrder).
 		Where("user_id = ? AND date >= ? AND date <= ?", userID, start, end).
 		Order("date ASC").Order("id ASC").
 		Find(&sessions).Error
@@ -579,7 +612,8 @@ func (r *GormProjectRepository) CompleteActionInWorkSession(userID, actionID, wo
 			return gorm.ErrRecordNotFound
 		}
 		inGroup := ws.GroupID == nil || (action.GroupID != nil && *action.GroupID == *ws.GroupID)
-		if action.ProjectID != ws.ProjectID || !inGroup {
+		isAction := ws.ActionID == nil || *ws.ActionID == action.ID
+		if action.ProjectID != ws.ProjectID || !inGroup || !isAction {
 			return fmt.Errorf("%w: This action isn't part of this Work session", domain.ErrInvalidInput)
 		}
 		if err := tx.Model(&action).Updates(map[string]interface{}{

@@ -93,7 +93,7 @@ func TestUserRepo_DeleteUserAndDataRemovesAllUserRows(t *testing.T) {
 	group := domain.ActionGroup{UserID: user.ID, ProjectID: project.ID, Title: "Group", Color: "blue"}
 	require.NoError(t, db.Create(&group).Error)
 	require.NoError(t, db.Create(&domain.Action{UserID: user.ID, ProjectID: project.ID, GroupID: &group.ID, Title: "Action"}).Error)
-	require.NoError(t, db.Omit("Project", "Group").Create(&domain.WorkSession{
+	require.NoError(t, db.Omit("Project", "Group", "Action").Create(&domain.WorkSession{
 		UserID: user.ID, ProjectID: project.ID, GroupID: &group.ID, Date: time.Now(), DurationMins: 60,
 	}).Error)
 

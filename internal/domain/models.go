@@ -244,8 +244,9 @@ type ActionGroup struct {
 }
 
 // WorkSession is time on the calendar for a project, optionally narrowed to
-// one of its groups. It has no title: it's labelled by its group, or its
-// project when it has none, so Ungroup relabels it without a write. Never a
+// one of its groups or one of its actions. It has no title: it's labelled by
+// its action, else its group, else its project, so Ungroup and renames
+// relabel it without a write. Never a
 // bare "Session": that's the sign-in session.
 type WorkSession struct {
 	ID        uint           `gorm:"primarykey" json:"id"`
@@ -258,6 +259,10 @@ type WorkSession struct {
 	Project   Project      `gorm:"foreignKey:ProjectID" json:"-"` // Preloaded for reads; exposed trimmed via WorkSessionWithScope
 	GroupID   *uint        `gorm:"index" json:"groupId"`          // nil = the whole project
 	Group     *ActionGroup `gorm:"foreignKey:GroupID" json:"-"`
+	// nil unless scoped to one action; then GroupID is nil. -:migration: no DB
+	// foreign key (MySQL migration order); delete and break down rewrite it.
+	ActionID *uint   `gorm:"index" json:"actionId"`
+	Action   *Action `gorm:"foreignKey:ActionID;-:migration" json:"-"` // preloaded for its title
 
 	Date         time.Time  `gorm:"index:idx_ws_user_date,priority:2;type:datetime" json:"date"`
 	DurationMins int        `gorm:"not null" json:"durationMins"`

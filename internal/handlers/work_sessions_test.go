@@ -107,9 +107,48 @@ func TestCreateWorkSession_DecodesBodyAndShape(t *testing.T) {
 	assert.Equal(t, 45, got.DurationMins)
 	assert.True(t, got.Date.Equal(time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)))
 	body := rr.Body.String()
-	for _, want := range []string{`"groupId":null`, `"durationMins":60`, `"completedAt":null`, `"project":{"id":3,"title":"Garden","color":"green"}`, `"group":null`} {
+	for _, want := range []string{`"groupId":null`, `"durationMins":60`, `"completedAt":null`, `"project":{"id":3,"title":"Garden","color":"green"}`, `"group":null`, `"action":null`, `"actionId":null`} {
 		assert.Contains(t, body, want)
 	}
+}
+
+func TestCreateWorkSession_ForAction(t *testing.T) {
+	var got domain.CreateWorkSessionRequest
+	var fail error
+	svc := &mocks.MockService{
+		CreateWorkSessionFunc: func(req domain.CreateWorkSessionRequest) (domain.WorkSessionWithScope, error) {
+			got = req
+			if fail != nil {
+				return domain.WorkSessionWithScope{}, fail
+			}
+			if err := req.Validate(); err != nil {
+				return domain.WorkSessionWithScope{}, err
+			}
+			ws := scoped(9)
+			ws.ActionID = req.ActionID
+			ws.Action = &domain.ActionRef{ID: *req.ActionID, Title: "Dig"}
+			return ws, nil
+		},
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		r := withChi(withUser(httptest.NewRequest(http.MethodPost, "/api/projects/3/work-sessions", bytes.NewReader([]byte(body))), 1), "id", "3")
+		rr := httptest.NewRecorder()
+		testHandler(svc).createWorkSession(rr, r)
+		return rr
+	}
+
+	rr := post(`{"actionId":8,"date":"2026-11-21T09:00:00Z","durationMins":60}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, uint(8), *got.ActionID)
+	assert.Contains(t, rr.Body.String(), `"action":{"id":8,"title":"Dig"}`)
+	assert.Contains(t, rr.Body.String(), `"actionId":8`)
+
+	assert.Equal(t, http.StatusBadRequest, post(`{"groupId":4,"actionId":8,"date":"2026-11-21T09:00:00Z","durationMins":60}`).Code)
+
+	fail = fmt.Errorf("%w: Only Ready actions can be booked", domain.ErrInvalidInput)
+	assert.Equal(t, http.StatusBadRequest, post(`{"actionId":8,"date":"2026-11-21T09:00:00Z","durationMins":60}`).Code)
+	fail = gorm.ErrRecordNotFound
+	assert.Equal(t, http.StatusNotFound, post(`{"actionId":8,"date":"2026-11-21T09:00:00Z","durationMins":60}`).Code)
 }
 
 func TestGetWorkSessions_Range(t *testing.T) {

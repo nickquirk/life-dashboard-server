@@ -87,6 +87,38 @@ func TestCreateWorkSession(t *testing.T) {
 	assert.Equal(t, uint(20), got.ID)
 	assert.Equal(t, domain.ProjectRef{ID: 3, Title: "Garden", Color: "green"}, got.Project)
 	assert.Equal(t, &domain.GroupRef{ID: 4, Title: "Beds"}, got.Group)
+	assert.Nil(t, got.Action)
+}
+
+func TestCreateWorkSession_ForAction(t *testing.T) {
+	var saved domain.WorkSession
+	repo := &mocks.MockProjectRepository{
+		GetProjectByIDFunc: func(userID, projectID uint) (domain.Project, error) {
+			return domain.Project{ID: projectID}, nil
+		},
+		CreateWorkSessionFunc: func(ws domain.WorkSession) (domain.WorkSession, error) {
+			saved = ws
+			return ws, nil
+		},
+		GetWorkSessionByIDFunc: func(userID, id uint) (domain.WorkSession, error) {
+			ws := saved
+			ws.Action = &domain.Action{ID: 8, Title: "Dig"}
+			return ws, nil
+		},
+	}
+	svc := newProjectService(repo)
+	actionID := uint(8)
+	got, err := svc.CreateWorkSession(domain.CreateWorkSessionRequest{UserID: 1, ProjectID: 3, ActionID: &actionID, Date: &wsDate, DurationMins: 60})
+	require.NoError(t, err)
+	assert.Equal(t, actionID, *saved.ActionID)
+	assert.Nil(t, got.Group)
+	assert.Equal(t, &domain.ActionRef{ID: 8, Title: "Dig"}, got.Action)
+
+	saved = domain.WorkSession{}
+	groupID := uint(4)
+	_, err = svc.CreateWorkSession(domain.CreateWorkSessionRequest{UserID: 1, ProjectID: 3, GroupID: &groupID, ActionID: &actionID, Date: &wsDate, DurationMins: 60})
+	assert.True(t, errors.Is(err, domain.ErrInvalidInput))
+	assert.Nil(t, saved.ActionID)
 }
 
 func TestCreateWorkSession_Refusals(t *testing.T) {
