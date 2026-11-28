@@ -203,6 +203,7 @@ type Project struct {
 	Title      string `gorm:"not null" json:"title"`
 	Color      string `json:"color"` // a Swatch name
 	IsArchived bool   `gorm:"not null;default:false;index" json:"isArchived"`
+	Position   int    `gorm:"not null;default:0" json:"position"` // Order in the sidebar
 }
 
 type Action struct {

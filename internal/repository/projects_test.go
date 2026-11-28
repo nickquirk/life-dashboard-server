@@ -286,6 +286,27 @@ func TestProjectRepo_FirstPosition(t *testing.T) {
 	assert.Equal(t, -1, pos)
 }
 
+func TestProjectRepo_ReorderProjects(t *testing.T) {
+	repo, db := newProjectRepo(t)
+	a, err := repo.CreateProject(domain.Project{UserID: testUserID, Title: "A"})
+	require.NoError(t, err)
+	b, err := repo.CreateProject(domain.Project{UserID: testUserID, Title: "B"})
+	require.NoError(t, err)
+	assert.Equal(t, a.Position+1, b.Position, "new projects go last")
+	archived := seedProject(t, db, domain.Project{Title: "Old", IsArchived: true})
+	foreign := seedProject(t, db, domain.Project{UserID: otherProjectUserID})
+
+	require.NoError(t, repo.ReorderProjects(testUserID, []uint{b.ID, a.ID}))
+	got, err := repo.GetProjectsByUserID(testUserID, false)
+	require.NoError(t, err)
+	assert.Equal(t, []uint{b.ID, a.ID}, []uint{got[0].ID, got[1].ID})
+
+	for _, ids := range [][]uint{{b.ID}, {b.ID, b.ID}, {b.ID, a.ID, archived.ID}, {b.ID, foreign.ID}} {
+		err = repo.ReorderProjects(testUserID, ids)
+		assert.True(t, errors.Is(err, domain.ErrInvalidInput), "%v", ids)
+	}
+}
+
 func TestProjectRepo_ReorderActions_Success(t *testing.T) {
 	repo, db := newProjectRepo(t)
 	p := seedProject(t, db, domain.Project{})

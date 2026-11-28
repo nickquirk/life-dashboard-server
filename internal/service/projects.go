@@ -306,6 +306,10 @@ func (s *service) BreakDownAction(req domain.BreakDownActionRequest) (domain.Get
 	return domain.GetActionsResponse{Actions: created}, nil
 }
 
+func (s *service) ReorderProjects(req domain.ReorderProjectsRequest) error {
+	return s.projectRepo.ReorderProjects(req.UserID, req.OrderedIDs)
+}
+
 func (s *service) ReorderActions(req domain.ReorderActionsRequest) (domain.ReorderActionsResponse, error) {
 	if err := req.Validate(); err != nil {
 		return domain.ReorderActionsResponse{}, err

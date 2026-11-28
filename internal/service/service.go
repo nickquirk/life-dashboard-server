@@ -82,6 +82,7 @@ type Service interface {
 	ReopenAction(req domain.ReopenActionRequest) (domain.Action, error)
 	BreakDownAction(req domain.BreakDownActionRequest) (domain.GetActionsResponse, error)
 	ReorderActions(req domain.ReorderActionsRequest) (domain.ReorderActionsResponse, error)
+	ReorderProjects(req domain.ReorderProjectsRequest) error
 	DeleteAction(req domain.DeleteActionRequest) (domain.DeleteActionResponse, error)
 	// ------ Action groups ---------
 	GetGroups(req domain.GetGroupsRequest) (domain.GetGroupsResponse, error)

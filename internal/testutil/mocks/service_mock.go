@@ -67,6 +67,7 @@ type MockService struct {
 	CompleteActionFunc        func(req domain.CompleteActionRequest) (domain.Action, error)
 	ReopenActionFunc          func(req domain.ReopenActionRequest) (domain.Action, error)
 	BreakDownActionFunc       func(req domain.BreakDownActionRequest) (domain.GetActionsResponse, error)
+	ReorderProjectsFunc       func(req domain.ReorderProjectsRequest) error
 	ReorderActionsFunc        func(req domain.ReorderActionsRequest) (domain.ReorderActionsResponse, error)
 	DeleteActionFunc          func(req domain.DeleteActionRequest) (domain.DeleteActionResponse, error)
 	GetGroupsFunc             func(req domain.GetGroupsRequest) (domain.GetGroupsResponse, error)
@@ -481,6 +482,13 @@ func (m *MockService) BreakDownAction(req domain.BreakDownActionRequest) (domain
 		return m.BreakDownActionFunc(req)
 	}
 	return domain.GetActionsResponse{}, nil
+}
+
+func (m *MockService) ReorderProjects(req domain.ReorderProjectsRequest) error {
+	if m.ReorderProjectsFunc != nil {
+		return m.ReorderProjectsFunc(req)
+	}
+	return nil
 }
 
 func (m *MockService) ReorderActions(req domain.ReorderActionsRequest) (domain.ReorderActionsResponse, error) {

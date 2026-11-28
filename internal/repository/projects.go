@@ -17,6 +17,7 @@ type ProjectRepository interface {
 	GetProjectByID(userID, projectID uint) (domain.Project, error)
 	UpdateProject(userID, projectID uint, updates map[string]interface{}) error
 	DeleteProject(userID, projectID uint) error
+	ReorderProjects(userID uint, orderedIDs []uint) error
 
 	CreateAction(domain.Action) (domain.Action, error)
 	GetActionByID(userID, actionID uint) (domain.Action, error)
@@ -54,7 +55,17 @@ type GormProjectRepository struct {
 
 // --- PROJECTS ---
 
+// CreateProject puts the new project last in the sidebar.
 func (r *GormProjectRepository) CreateProject(project domain.Project) (domain.Project, error) {
+	var last *int
+	if err := r.Db.Model(&domain.Project{}).
+		Where("user_id = ?", project.UserID).
+		Select("MAX(position)").Scan(&last).Error; err != nil {
+		return domain.Project{}, err
+	}
+	if last != nil {
+		project.Position = *last + 1
+	}
 	err := r.Db.Create(&project).Error
 	return project, err
 }
@@ -75,7 +86,7 @@ func (r *GormProjectRepository) GetProjectsByUserID(userID uint, archived bool) 
 		Joins("LEFT JOIN action_groups AS g ON g.id = a.group_id AND g.deleted_at IS NULL").
 		Where("p.user_id = ? AND p.deleted_at IS NULL AND p.is_archived = ?", userID, archived).
 		Group("p.id").
-		Order("p.created_at ASC").
+		Order("p.position ASC").Order("p.created_at ASC").
 		Scan(&projects).Error
 	if err != nil {
 		return nil, err
@@ -97,6 +108,32 @@ func (r *GormProjectRepository) UpdateProject(userID, projectID uint, updates ma
 		return gorm.ErrRecordNotFound
 	}
 	return result.Error
+}
+
+// ReorderProjects sets the order of the user's active projects. Like
+// ReorderActions, the whole list must be sent.
+func (r *GormProjectRepository) ReorderProjects(userID uint, orderedIDs []uint) error {
+	return r.Db.Transaction(func(tx *gorm.DB) error {
+		active := tx.Model(&domain.Project{}).Where("user_id = ? AND is_archived = ?", userID, false)
+		var listSize, matched int64
+		if err := active.Session(&gorm.Session{}).Count(&listSize).Error; err != nil {
+			return err
+		}
+		if len(orderedIDs) > 0 {
+			if err := active.Session(&gorm.Session{}).Where("id IN ?", orderedIDs).Count(&matched).Error; err != nil {
+				return err
+			}
+		}
+		if matched != int64(len(orderedIDs)) || matched != listSize {
+			return fmt.Errorf("%w: orderedIds must list every active project once", domain.ErrInvalidInput)
+		}
+		for i, id := range orderedIDs {
+			if err := tx.Model(&domain.Project{}).Where("id = ?", id).Update("position", i).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // DeleteProject deletes the project and every action, Work session and group

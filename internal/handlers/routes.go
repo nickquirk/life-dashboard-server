@@ -95,6 +95,7 @@ func GetRoutes(mx *chi.Mux, h *Handler) error {
 			// Projects
 			auth.Get("/projects", h.getProjects)
 			auth.Post("/projects", h.createProject)
+			auth.Put("/projects/reorder", h.reorderProjects)
 			auth.Patch("/projects/{id}", h.updateProject)
 			auth.Delete("/projects/{id}", h.deleteProject)
 			// Project board

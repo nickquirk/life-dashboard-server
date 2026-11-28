@@ -592,6 +592,11 @@ type ChangeStageRequest struct {
 	Stage  Stage `json:"stage"`
 }
 
+type ReorderProjectsRequest struct {
+	UserID     uint   `json:"-"`
+	OrderedIDs []uint `json:"orderedIds"`
+}
+
 type ReorderActionsRequest struct {
 	UserID     uint   `json:"-"`
 	ProjectID  uint   `json:"-"`
