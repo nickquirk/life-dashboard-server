@@ -29,7 +29,7 @@ type TaskRepository interface {
 	UpdateTask(taskID string, updates map[string]interface{}) error
 	DeleteTask(taskID string) error
 	DeleteTasks(taskIDs []string) error
-	MarkTasksCompletedExcluding(taskListID string, activeIDs []string, updatedBefore string) error
+	MarkTasksCompletedExcluding(taskListID string, activeIDs []string, createdBefore time.Time) error
 	ReorderSubtasks(userID uint, parentTaskID string, orderedIDs []string) error
 	// Transaction support
 	BeginTx() *gorm.DB
@@ -152,11 +152,13 @@ func (r *GormTaskRepository) DeleteTasks(taskIDs []string) error {
 }
 
 // MarkTasksCompletedExcluding marks a list's tasks completed when Google no
-// longer lists them as active. Only tasks last updated before updatedBefore,
-// so a task created after the sync read Google isn't taken for a completed one.
-func (r *GormTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string, updatedBefore string) error {
+// longer lists them as active. Only tasks saved here before createdBefore, so
+// a task created after the sync read Google isn't taken for a completed one.
+// shortcut: a task reopened here while a sync reads Google is re-completed
+// until the next sync; also check updated if that shows up.
+func (r *GormTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string, createdBefore time.Time) error {
 	q := r.Db.Model(&domain.Task{}).
-		Where("task_list_id = ? AND status != ? AND updated < ?", taskListID, "completed", updatedBefore)
+		Where("task_list_id = ? AND status != ? AND created_at < ?", taskListID, "completed", createdBefore)
 	if len(activeIDs) > 0 {
 		q = q.Not("id IN ?", activeIDs)
 	}

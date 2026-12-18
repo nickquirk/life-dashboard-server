@@ -221,9 +221,8 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 	}
 
 	// A task created after this moment can be missing from the read below
-	// without being completed. A minute's margin covers clock drift with
-	// Google; a task edited in that minute and then completed waits a Sync.
-	readAt := time.Now().Add(-time.Minute).UTC().Format(googleTimeLayout)
+	// without being completed
+	readAt := time.Now()
 
 	// Fetch ONLY active tasks (ShowCompleted = false)
 	gTasks, err := listActiveTasks(ctx, srv, taskListID)
@@ -322,12 +321,9 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 
 const maxSyncAttempts = 3
 
-// The form of Google's task timestamps, which sort as strings
-const googleTimeLayout = "2006-01-02T15:04:05.000Z"
-
 // saveSyncedTasks saves a list's sync, retrying when it deadlocks with another
 // list's: the client syncs every list at once. Each attempt is all or nothing.
-func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks []domain.Task, activeIDs []string, readAt string) error {
+func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks []domain.Task, activeIDs []string, readAt time.Time) error {
 	for attempt := 1; ; attempt++ {
 		err := s.trySaveSyncedTasks(taskListID, tasks, activeIDs, readAt)
 		if !isDeadlock(err) || attempt == maxSyncAttempts {
@@ -343,7 +339,7 @@ func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks 
 	}
 }
 
-func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, activeIDs []string, readAt string) error {
+func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, activeIDs []string, readAt time.Time) error {
 	tx := s.taskRepo.BeginTx()
 	if tx.Error != nil {
 		return tx.Error

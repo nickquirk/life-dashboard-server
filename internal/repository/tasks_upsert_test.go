@@ -2,6 +2,7 @@ package repository
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nickquirk/life-dashboard-server/internal/domain"
 	"github.com/stretchr/testify/assert"
@@ -46,15 +47,19 @@ func TestUpsertTasks_TakesANewerGoogleCopy(t *testing.T) {
 	assert.Equal(t, "2026-12-18T11:00:00.000Z", got.Updated)
 }
 
-func TestMarkTasksCompletedExcluding_SparesTasksNewerThanTheRead(t *testing.T) {
+func TestMarkTasksCompletedExcluding_SparesTasksCreatedAfterTheRead(t *testing.T) {
 	repo, _ := newTaskRepo(t)
 	require.NoError(t, repo.UpsertTasks([]domain.Task{
-		{ID: "gone", TaskListID: "l1", Status: "needsAction", Updated: "2026-12-18T09:00:00.000Z"},
-		// Created here while the sync was reading Google
+		// Created and edited just now, then completed in Google: still marked
+		{ID: "gone", TaskListID: "l1", Status: "needsAction", Updated: "2026-12-18T10:00:00.000Z"},
+	}))
+	readAt := time.Now()
+	// Created here while the sync was reading Google
+	require.NoError(t, repo.UpsertTasks([]domain.Task{
 		{ID: "new", TaskListID: "l1", Status: "needsAction", Updated: "2026-12-18T10:00:01.000Z"},
 	}))
 
-	require.NoError(t, repo.MarkTasksCompletedExcluding("l1", nil, "2026-12-18T10:00:00.000Z"))
+	require.NoError(t, repo.MarkTasksCompletedExcluding("l1", nil, readAt))
 
 	gone, err := repo.GetTaskByID("gone")
 	require.NoError(t, err)
