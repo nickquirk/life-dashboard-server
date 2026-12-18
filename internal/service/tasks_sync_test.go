@@ -39,14 +39,14 @@ func TestSaveSyncedTasks_Retries(t *testing.T) {
 			attempts := 0
 			repo := &mocks.MockTaskRepository{
 				BeginTxFunc: func() *gorm.DB { return db.Begin() },
-				MarkTasksCompletedExcludingFunc: func(string, []string) error {
+				MarkTasksCompletedExcludingFunc: func(string, []string, string) error {
 					attempts++
 					return tt.errs[attempts-1]
 				},
 			}
 			s := &service{taskRepo: repo}
 
-			err = s.saveSyncedTasks(context.Background(), "list", nil, nil)
+			err = s.saveSyncedTasks(context.Background(), "list", nil, nil, "")
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.wantAttempts, attempts)
 		})

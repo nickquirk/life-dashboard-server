@@ -26,6 +26,29 @@ func (s *service) GetTaskLists(req domain.GetTaskListsRequest) (domain.GetTaskLi
 	}, nil
 }
 
+// Google pages its lists (20 per page unless asked for up to 100), so every
+// page must be read: a sync that only saw the first page would treat the rest
+// as deleted.
+func listTaskLists(ctx context.Context, srv *tasks.Service) ([]*tasks.TaskList, error) {
+	var items []*tasks.TaskList
+	err := srv.Tasklists.List().MaxResults(100).Pages(ctx, func(page *tasks.TaskLists) error {
+		items = append(items, page.Items...)
+		return nil
+	})
+	return items, err
+}
+
+// listActiveTasks reads every page of a list's open tasks (see listTaskLists).
+func listActiveTasks(ctx context.Context, srv *tasks.Service, taskListID string) ([]*tasks.Task, error) {
+	var items []*tasks.Task
+	err := srv.Tasks.List(taskListID).ShowCompleted(false).ShowHidden(true).MaxResults(100).
+		Pages(ctx, func(page *tasks.Tasks) error {
+			items = append(items, page.Items...)
+			return nil
+		})
+	return items, err
+}
+
 // SYNC: Fetch from Google, Save to DB
 func (s *service) SyncTaskLists(ctx context.Context, req domain.SyncTaskListsRequest) (domain.SyncTaskListsResponse, error) {
 	userID := req.UserID
@@ -37,7 +60,7 @@ func (s *service) SyncTaskLists(ctx context.Context, req domain.SyncTaskListsReq
 	}
 
 	// Fetch
-	gLists, err := srv.Tasklists.List().Do()
+	gLists, err := listTaskLists(ctx, srv)
 	if err != nil {
 		if s.isTokenError(err) {
 			slog.Warn("unauthorized token during task list sync", "userID", userID)
@@ -49,7 +72,7 @@ func (s *service) SyncTaskLists(ctx context.Context, req domain.SyncTaskListsReq
 
 	// Map
 	var domainLists []domain.TaskList
-	for _, item := range gLists.Items {
+	for _, item := range gLists {
 		domainLists = append(domainLists, domain.TaskList{
 			ID:      item.Id,
 			UserID:  userID,
@@ -197,8 +220,13 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 		return domain.SyncTasksResponse{}, err
 	}
 
+	// A task created after this moment can be missing from the read below
+	// without being completed. A minute's margin covers clock drift with
+	// Google; a task edited in that minute and then completed waits a Sync.
+	readAt := time.Now().Add(-time.Minute).UTC().Format(googleTimeLayout)
+
 	// Fetch ONLY active tasks (ShowCompleted = false)
-	gTasks, err := srv.Tasks.List(taskListID).ShowCompleted(false).ShowHidden(true).Do()
+	gTasks, err := listActiveTasks(ctx, srv, taskListID)
 	if err != nil {
 		if s.isTokenError(err) {
 			slog.Warn("unauthorized token during task sync", "userID", userID, "taskListID", taskListID)
@@ -213,7 +241,7 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 	var activeIDs []string
 	pendingMap := make(map[string]domain.Task) // NEW: Map for sorting
 
-	for _, item := range gTasks.Items {
+	for _, item := range gTasks {
 		// Catch if Google sends a stray completed one
 		if item.Status != "needsAction" {
 			continue
@@ -279,7 +307,7 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 		}
 	}
 
-	if err := s.saveSyncedTasks(ctx, taskListID, sortedTasks, activeIDs); err != nil {
+	if err := s.saveSyncedTasks(ctx, taskListID, sortedTasks, activeIDs, readAt); err != nil {
 		return domain.SyncTasksResponse{}, err
 	}
 
@@ -294,11 +322,14 @@ func (s *service) SyncTasks(ctx context.Context, req domain.SyncTasksRequest) (d
 
 const maxSyncAttempts = 3
 
+// The form of Google's task timestamps, which sort as strings
+const googleTimeLayout = "2006-01-02T15:04:05.000Z"
+
 // saveSyncedTasks saves a list's sync, retrying when it deadlocks with another
 // list's: the client syncs every list at once. Each attempt is all or nothing.
-func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks []domain.Task, activeIDs []string) error {
+func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks []domain.Task, activeIDs []string, readAt string) error {
 	for attempt := 1; ; attempt++ {
-		err := s.trySaveSyncedTasks(taskListID, tasks, activeIDs)
+		err := s.trySaveSyncedTasks(taskListID, tasks, activeIDs, readAt)
 		if !isDeadlock(err) || attempt == maxSyncAttempts {
 			return err
 		}
@@ -312,7 +343,7 @@ func (s *service) saveSyncedTasks(ctx context.Context, taskListID string, tasks 
 	}
 }
 
-func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, activeIDs []string) error {
+func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, activeIDs []string, readAt string) error {
 	tx := s.taskRepo.BeginTx()
 	if tx.Error != nil {
 		return tx.Error
@@ -327,7 +358,7 @@ func (s *service) trySaveSyncedTasks(taskListID string, tasks []domain.Task, act
 	}
 
 	// Mark local tasks as 'completed' if they are missing from Google's active list
-	if err := txRepo.MarkTasksCompletedExcluding(taskListID, activeIDs); err != nil {
+	if err := txRepo.MarkTasksCompletedExcluding(taskListID, activeIDs, readAt); err != nil {
 		slog.Error("failed to mark tasks completed", "error", err, "taskListID", taskListID)
 		return err
 	}

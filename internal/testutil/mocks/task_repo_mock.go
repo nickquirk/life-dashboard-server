@@ -23,7 +23,7 @@ type MockTaskRepository struct {
 	UpdateTaskFunc                  func(taskID string, updates map[string]interface{}) error
 	DeleteTaskFunc                  func(taskID string) error
 	DeleteTasksFunc                 func(taskIDs []string) error
-	MarkTasksCompletedExcludingFunc func(taskListID string, activeIDs []string) error
+	MarkTasksCompletedExcludingFunc func(taskListID string, activeIDs []string, updatedBefore string) error
 	ReorderSubtasksFunc             func(userID uint, parentTaskID string, orderedIDs []string) error
 	BeginTxFunc                     func() *gorm.DB
 	WithTxFunc                      func(tx *gorm.DB) repository.TaskRepository
@@ -120,9 +120,9 @@ func (m *MockTaskRepository) DeleteTasks(taskIDs []string) error {
 	return nil
 }
 
-func (m *MockTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string) error {
+func (m *MockTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string, updatedBefore string) error {
 	if m.MarkTasksCompletedExcludingFunc != nil {
-		return m.MarkTasksCompletedExcludingFunc(taskListID, activeIDs)
+		return m.MarkTasksCompletedExcludingFunc(taskListID, activeIDs, updatedBefore)
 	}
 	return nil
 }

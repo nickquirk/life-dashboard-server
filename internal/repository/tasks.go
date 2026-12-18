@@ -29,7 +29,7 @@ type TaskRepository interface {
 	UpdateTask(taskID string, updates map[string]interface{}) error
 	DeleteTask(taskID string) error
 	DeleteTasks(taskIDs []string) error
-	MarkTasksCompletedExcluding(taskListID string, activeIDs []string) error
+	MarkTasksCompletedExcluding(taskListID string, activeIDs []string, updatedBefore string) error
 	ReorderSubtasks(userID uint, parentTaskID string, orderedIDs []string) error
 	// Transaction support
 	BeginTx() *gorm.DB
@@ -82,8 +82,30 @@ func (r *GormTaskRepository) UpsertTasks(tasks []domain.Task) error {
 
 	return r.Db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"title", "status", "due", "notes", "updated", "task_list_id"}),
+		DoUpdates: r.takeIfNotOlder("title", "status", "due", "notes", "task_list_id", "updated"),
 	}).Create(&tasks).Error
+}
+
+// takeIfNotOlder overwrites each column with Google's value only when Google's
+// `updated` is at least as new as ours. A sync that read Google just before an
+// edit would otherwise write the old values back over that edit. `updated`
+// must come last: MySQL applies assignments in order, so the others still
+// compare against the old row.
+func (r *GormTaskRepository) takeIfNotOlder(cols ...string) clause.Set {
+	incoming := "excluded.%s" // SQLite and Postgres
+	if r.Db.Dialector.Name() == "mysql" {
+		incoming = "VALUES(%s)"
+	}
+	newer := fmt.Sprintf(incoming, "updated") + " >= tasks.updated"
+	set := make(clause.Set, 0, len(cols))
+	for _, col := range cols {
+		set = append(set, clause.Assignment{
+			Column: clause.Column{Name: col},
+			Value: gorm.Expr(fmt.Sprintf("CASE WHEN %s THEN %s ELSE tasks.%s END",
+				newer, fmt.Sprintf(incoming, col), col)),
+		})
+	}
+	return set
 }
 
 func (r *GormTaskRepository) CreateTask(task domain.Task) error {
@@ -129,21 +151,16 @@ func (r *GormTaskRepository) DeleteTasks(taskIDs []string) error {
 	return r.Db.Unscoped().Where("id IN ?", taskIDs).Delete(&domain.Task{}).Error
 }
 
-func (r *GormTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string) error {
-	// 1. If Google returns NO active tasks, mark ALL tasks in this list as completed
-	if len(activeIDs) == 0 {
-		return r.Db.Model(&domain.Task{}).
-			Where("task_list_id = ? AND status != ?", taskListID, "completed").
-			Update("status", "completed").Error
+// MarkTasksCompletedExcluding marks a list's tasks completed when Google no
+// longer lists them as active. Only tasks last updated before updatedBefore,
+// so a task created after the sync read Google isn't taken for a completed one.
+func (r *GormTaskRepository) MarkTasksCompletedExcluding(taskListID string, activeIDs []string, updatedBefore string) error {
+	q := r.Db.Model(&domain.Task{}).
+		Where("task_list_id = ? AND status != ? AND updated < ?", taskListID, "completed", updatedBefore)
+	if len(activeIDs) > 0 {
+		q = q.Not("id IN ?", activeIDs)
 	}
-
-	// 2. Otherwise, find tasks in this list that are NOT in the activeIDs group
-	//    and update their status to 'completed'.
-	return r.Db.Model(&domain.Task{}).
-		Where("task_list_id = ?", taskListID).
-		Not("id IN ?", activeIDs).
-		Where("status != ?", "completed"). // Optimization: don't update if already completed
-		Update("status", "completed").Error
+	return q.Update("status", "completed").Error
 }
 
 func (r *GormTaskRepository) ReorderSubtasks(userID uint, parentTaskID string, orderedIDs []string) error {
